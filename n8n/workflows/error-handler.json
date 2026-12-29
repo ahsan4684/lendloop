@@ -1,0 +1,65 @@
+{
+  "name": "LendLoop - Error Handler",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true
+  },
+  "nodes": [
+    {
+      "id": "30000000-0000-4000-8000-000000000001",
+      "name": "On Workflow Error",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [220, 300],
+      "parameters": {}
+    },
+    {
+      "id": "30000000-0000-4000-8000-000000000002",
+      "name": "Sanitize & Sign Error Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [480, 300],
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst secret = process.env.LENDLOOP_WEBHOOK_SECRET;\nconst baseUrl = (process.env.CONVEX_HTTP_URL || '').replace(/\\/$/, '');\n\nconst workflowName = $json.workflow?.name || 'Unknown workflow';\nconst executionId = String($json.execution?.id || Date.now());\nconst failedNode = $json.execution?.lastNodeExecuted || 'unknown node';\nconst rawMessage = String($json.execution?.error?.message || 'Unknown error');\n\nconst sanitizedMessage = rawMessage\n  .replace(/(bearer\\s+)[a-z0-9._-]+/gi, '$1[REDACTED]')\n  .replace(/(sha256=)[a-f0-9]+/gi, '$1[REDACTED]')\n  .replace(/(secret|token|password|api[_-]?key)=([^\\s&]+)/gi, '$1=[REDACTED]')\n  .slice(0, 280);\n\n// Always emit structured error log so failures are never silent\nconsole.error(JSON.stringify({\n  level: 'error',\n  source: 'n8n_error_handler',\n  workflowName,\n  executionId,\n  failedNode,\n  message: sanitizedMessage,\n  timestamp: new Date().toISOString(),\n}));\n\nif (!secret || !baseUrl) {\n  return [];\n}\n\nconst reportBody = JSON.stringify({\n  workflowName,\n  executionId,\n  failedNode,\n  errorMessage: sanitizedMessage,\n  idempotencyKey: `error:${workflowName}:${executionId}`,\n});\n\nconst ts = String(Date.now());\nconst sig = 'sha256=' + crypto\n  .createHmac('sha256', secret)\n  .update(`${ts}.${reportBody}`)\n  .digest('hex');\n\nreturn [{\n  json: {\n    reportUrl: `${baseUrl}/api/internal/automation-errors`,\n    reportBody,\n    timestampHeader: ts,\n    signatureHeader: sig,\n  }\n}];"
+      }
+    },
+    {
+      "id": "30000000-0000-4000-8000-000000000003",
+      "name": "Report Failure to Convex",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [760, 300],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.reportUrl }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "X-LendLoop-Timestamp", "value": "={{ $json.timestampHeader }}" },
+            { "name": "X-LendLoop-Signature", "value": "={{ $json.signatureHeader }}" }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.reportBody }}",
+        "options": {
+          "timeout": 10000
+        }
+      }
+    }
+  ],
+  "connections": {
+    "On Workflow Error": {
+      "main": [[{ "node": "Sanitize & Sign Error Report", "type": "main", "index": 0 }]]
+    },
+    "Sanitize & Sign Error Report": {
+      "main": [[{ "node": "Report Failure to Convex", "type": "main", "index": 0 }]]
+    }
+  }
+}

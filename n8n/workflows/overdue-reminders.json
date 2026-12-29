@@ -1,0 +1,117 @@
+{
+  "name": "LendLoop - Overdue Reminders",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "errorWorkflow": "REPLACE_WITH_ERROR_HANDLER_WORKFLOW_ID"
+  },
+  "nodes": [
+    {
+      "id": "20000000-0000-4000-8000-000000000001",
+      "name": "Daily 09:00 UTC Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [220, 300],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 9,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "20000000-0000-4000-8000-000000000002",
+      "name": "Sign Overdue Fetch Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300],
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst secret = process.env.LENDLOOP_WEBHOOK_SECRET;\nconst baseUrl = (process.env.CONVEX_HTTP_URL || '').replace(/\\/$/, '');\n\nif (!secret || secret.length < 16 || !baseUrl) {\n  throw new Error('Missing LENDLOOP_WEBHOOK_SECRET or CONVEX_HTTP_URL environment variables.');\n}\n\nconst asOf = new Date().toISOString().slice(0, 10);\nconst pathWithQuery = `/api/internal/overdue-loans?asOf=${asOf}`;\nconst ts = String(Date.now());\nconst sig = 'sha256=' + crypto\n  .createHmac('sha256', secret)\n  .update(`${ts}.GET.${pathWithQuery}`)\n  .digest('hex');\n\nreturn [{\n  json: {\n    asOf,\n    fetchUrl: `${baseUrl}${pathWithQuery}`,\n    timestampHeader: ts,\n    signatureHeader: sig,\n  }\n}];"
+      }
+    },
+    {
+      "id": "20000000-0000-4000-8000-000000000003",
+      "name": "Fetch Overdue Loans",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [700, 300],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.fetchUrl }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "X-LendLoop-Timestamp", "value": "={{ $json.timestampHeader }}" },
+            { "name": "X-LendLoop-Signature", "value": "={{ $json.signatureHeader }}" }
+          ]
+        },
+        "options": {
+          "timeout": 10000
+        }
+      }
+    },
+    {
+      "id": "20000000-0000-4000-8000-000000000004",
+      "name": "Send Reminders & Sign Acks",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [960, 300],
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst secret = process.env.LENDLOOP_WEBHOOK_SECRET;\nconst baseUrl = (process.env.CONVEX_HTTP_URL || '').replace(/\\/$/, '');\nconst loans = $json.loans || [];\n\nif (loans.length === 0) {\n  console.log(JSON.stringify({ workflow: 'Overdue Reminders', overdueCount: 0 }));\n  return [];\n}\n\nreturn loans.map((loan) => {\n  const message = `Hi ${loan.borrower.displayName}, friendly reminder: \"${loan.toolName}\" was due on ${loan.dueDate} (${loan.daysOverdue} day(s) overdue). Please coordinate a return with ${loan.lenderDisplayName}.`;\n\n  // Structured mock reminder log (swap for SMTP / Slack / Discord node with n8n credentials in prod)\n  console.log(JSON.stringify({\n    channel: process.env.NOTIFICATION_WEBHOOK_URL ? 'webhook' : 'mock_log',\n    workflow: 'Overdue Reminders',\n    loanId: loan.loanId,\n    to: loan.borrower.email || loan.borrower.displayName,\n    daysOverdue: loan.daysOverdue,\n    idempotencyKey: loan.idempotencyKey,\n  }));\n\n  const ackBody = JSON.stringify({\n    loanId: loan.loanId,\n    reminderDate: loan.reminderDate,\n    idempotencyKey: loan.idempotencyKey,\n    summary: `Reminder sent (${loan.daysOverdue}d overdue)`,\n    executionId: String($execution.id || ''),\n  });\n\n  const ts = String(Date.now());\n  const sig = 'sha256=' + crypto\n    .createHmac('sha256', secret)\n    .update(`${ts}.${ackBody}`)\n    .digest('hex');\n\n  return {\n    json: {\n      loanId: loan.loanId,\n      message,\n      ackUrl: `${baseUrl}/api/internal/overdue-reminders/ack`,\n      ackBody,\n      timestampHeader: ts,\n      signatureHeader: sig,\n    },\n  };\n});"
+      }
+    },
+    {
+      "id": "20000000-0000-4000-8000-000000000005",
+      "name": "Ack Reminder to Convex",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1220, 300],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.ackUrl }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "X-LendLoop-Timestamp", "value": "={{ $json.timestampHeader }}" },
+            { "name": "X-LendLoop-Signature", "value": "={{ $json.signatureHeader }}" }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.ackBody }}",
+        "options": {
+          "timeout": 10000
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Daily 09:00 UTC Schedule": {
+      "main": [[{ "node": "Sign Overdue Fetch Request", "type": "main", "index": 0 }]]
+    },
+    "Sign Overdue Fetch Request": {
+      "main": [[{ "node": "Fetch Overdue Loans", "type": "main", "index": 0 }]]
+    },
+    "Fetch Overdue Loans": {
+      "main": [[{ "node": "Send Reminders & Sign Acks", "type": "main", "index": 0 }]]
+    },
+    "Send Reminders & Sign Acks": {
+      "main": [[{ "node": "Ack Reminder to Convex", "type": "main", "index": 0 }]]
+    }
+  }
+}

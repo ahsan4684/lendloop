@@ -1,0 +1,153 @@
+{
+  "name": "LendLoop - Request Notification",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "errorWorkflow": "REPLACE_WITH_ERROR_HANDLER_WORKFLOW_ID"
+  },
+  "nodes": [
+    {
+      "id": "10000000-0000-4000-8000-000000000001",
+      "name": "Request Event Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300],
+      "webhookId": "lendloop-request-event",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lendloop-request-event",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      }
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000002",
+      "name": "Verify HMAC Signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [480, 300],
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\n\nconst secret = process.env.LENDLOOP_WEBHOOK_SECRET;\nconst allowedSkewMs = Number(process.env.LENDLOOP_ALLOWED_CLOCK_SKEW_MS || 300000);\n\nif (!secret || secret.length < 16) {\n  return [{ json: { valid: false, reason: 'server_secret_not_configured' } }];\n}\n\nconst headers = $json.headers || {};\nconst getHeader = (name) => {\n  const key = Object.keys(headers).find((k) => k.toLowerCase() === name.toLowerCase());\n  return key ? String(headers[key]) : '';\n};\n\nconst timestamp = getHeader('x-lendloop-timestamp').trim();\nconst signature = getHeader('x-lendloop-signature').trim().toLowerCase();\nconst eventId = getHeader('x-lendloop-event-id').trim();\n\nif (!timestamp || !signature) {\n  return [{ json: { valid: false, reason: 'missing_signature_headers' } }];\n}\n\nif (!/^\\d{10,16}$/.test(timestamp)) {\n  return [{ json: { valid: false, reason: 'invalid_timestamp' } }];\n}\n\nconst tsMs = Number(timestamp);\nif (Math.abs(Date.now() - tsMs) > allowedSkewMs) {\n  return [{ json: { valid: false, reason: 'timestamp_out_of_window' } }];\n}\n\nconst rawBody = typeof $binary?.data?.data === 'string'\n  ? Buffer.from($binary.data.data, 'base64').toString('utf8')\n  : typeof $json.rawBody === 'string'\n    ? $json.rawBody\n    : JSON.stringify($json.body || {});\n\nconst expected = 'sha256=' + crypto\n  .createHmac('sha256', secret)\n  .update(`${timestamp}.${rawBody}`)\n  .digest('hex');\n\nconst a = Buffer.from(expected, 'utf8');\nconst b = Buffer.from(signature, 'utf8');\nconst valid = a.length === b.length && crypto.timingSafeEqual(a, b);\n\nif (!valid) {\n  return [{ json: { valid: false, reason: 'invalid_signature' } }];\n}\n\nconst payload = JSON.parse(rawBody);\nreturn [{ json: { valid: true, eventId: eventId || payload.eventId, payload } }];"
+      }
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000003",
+      "name": "Signature Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [720, 300],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "sig-check",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000004",
+      "name": "Reject Unauthorized",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [980, 460],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: false, error: 'Unauthorized', reason: $json.reason } }}",
+        "options": {
+          "responseCode": 401
+        }
+      }
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000005",
+      "name": "Build Minimal Notification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [980, 220],
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst p = $json.payload;\nconst toolName = p.tool?.name || 'Tool';\nconst actor = p.actor?.displayName || 'A neighbor';\nconst recipientName = p.recipient?.displayName || 'Neighbor';\nconst dates = `${p.loan?.startDate} to ${p.loan?.endDate}`;\n\nconst templates = {\n  'request.created': {\n    subject: `New borrow request for ${toolName}`,\n    body: `Hi ${recipientName}, ${actor} asked to borrow your ${toolName} (${dates}).`,\n    summary: `Request notification sent to lender`,\n  },\n  'request.approved': {\n    subject: `Approved: ${toolName}`,\n    body: `Hi ${recipientName}, ${actor} approved your request for ${toolName} (${dates}).`,\n    summary: `Approval notification sent to borrower`,\n  },\n  'request.declined': {\n    subject: `Update on ${toolName}`,\n    body: `Hi ${recipientName}, ${actor} could not lend ${toolName} for ${dates}.`,\n    summary: `Decline notification sent to borrower`,\n  },\n  'request.cancelled': {\n    subject: `Request cancelled: ${toolName}`,\n    body: `Hi ${recipientName}, ${actor} cancelled their request for ${toolName}.`,\n    summary: `Cancellation notification sent to lender`,\n  },\n  'loan.returned': {\n    subject: `Returned: ${toolName}`,\n    body: `Hi ${recipientName}, ${actor} marked ${toolName} as returned. Thanks for using LendLoop!`,\n    summary: `Return confirmation sent to borrower`,\n  },\n};\n\nconst msg = templates[p.eventType] || {\n  subject: `LendLoop update: ${toolName}`,\n  body: `Hi ${recipientName}, status updated to ${p.loan?.status} for ${toolName}.`,\n  summary: `Status notification sent (${p.eventType})`,\n};\n\n// Structured mock notification log (no secrets or unnecessary fields)\nconsole.log(JSON.stringify({\n  channel: process.env.NOTIFICATION_WEBHOOK_URL ? 'webhook' : 'mock_log',\n  eventId: p.eventId,\n  eventType: p.eventType,\n  to: p.recipient?.email || recipientName,\n  subject: msg.subject,\n}));\n\nconst writebackBody = JSON.stringify({\n  loanId: p.loan?.id,\n  eventType: 'notification.sent',\n  status: 'succeeded',\n  summary: msg.summary,\n  idempotencyKey: p.idempotencyKey || `notif:${p.eventId}`,\n  workflowName: 'Request Notification',\n  executionId: String($execution.id || ''),\n});\n\nconst ts = String(Date.now());\nconst sig = 'sha256=' + crypto\n  .createHmac('sha256', process.env.LENDLOOP_WEBHOOK_SECRET)\n  .update(`${ts}.${writebackBody}`)\n  .digest('hex');\n\nreturn [{\n  json: {\n    notification: msg,\n    recipientEmail: p.recipient?.email || '',\n    writebackUrl: `${(process.env.CONVEX_HTTP_URL || '').replace(/\\/$/, '')}/api/webhooks/automation-event`,\n    writebackBody,\n    timestampHeader: ts,\n    signatureHeader: sig,\n  }\n}];"
+      }
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000006",
+      "name": "Write Back Activity to Convex",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1240, 220],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.writebackUrl }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "X-LendLoop-Timestamp", "value": "={{ $json.timestampHeader }}" },
+            { "name": "X-LendLoop-Signature", "value": "={{ $json.signatureHeader }}" }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.writebackBody }}",
+        "options": {
+          "timeout": 10000
+        }
+      }
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000007",
+      "name": "Respond OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1480, 220],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: true, recorded: true } }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Request Event Webhook": {
+      "main": [[{ "node": "Verify HMAC Signature", "type": "main", "index": 0 }]]
+    },
+    "Verify HMAC Signature": {
+      "main": [[{ "node": "Signature Valid?", "type": "main", "index": 0 }]]
+    },
+    "Signature Valid?": {
+      "main": [
+        [{ "node": "Build Minimal Notification", "type": "main", "index": 0 }],
+        [{ "node": "Reject Unauthorized", "type": "main", "index": 0 }]
+      ]
+    },
+    "Build Minimal Notification": {
+      "main": [[{ "node": "Write Back Activity to Convex", "type": "main", "index": 0 }]]
+    },
+    "Write Back Activity to Convex": {
+      "main": [[{ "node": "Respond OK", "type": "main", "index": 0 }]]
+    }
+  }
+}
