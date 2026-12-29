@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { SignInButton, SignedIn, SignedOut, UserButton } from "@clerk/nextjs";
+import { Show, SignInButton, UserButton } from "@clerk/nextjs";
 import { ArrowRight } from "lucide-react";
 
 const hasClerk = Boolean(process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY);
@@ -20,7 +20,7 @@ export function PublicHeaderActions() {
 
   return (
     <div className="flex items-center gap-3">
-      <SignedOut>
+      <Show when="signed-out">
         <SignInButton mode="modal" forceRedirectUrl="/board">
           <button
             type="button"
@@ -29,8 +29,8 @@ export function PublicHeaderActions() {
             Sign in to lend or borrow
           </button>
         </SignInButton>
-      </SignedOut>
-      <SignedIn>
+      </Show>
+      <Show when="signed-in">
         <Link
           href="/board"
           className="inline-flex items-center gap-1.5 rounded-full bg-emerald-800 px-4 py-2 text-sm font-medium text-white shadow-sm transition-colors hover:bg-emerald-900"
@@ -38,8 +38,8 @@ export function PublicHeaderActions() {
           Open board
           <ArrowRight className="h-4 w-4" />
         </Link>
-        <UserButton afterSignOutUrl="/" />
-      </SignedIn>
+        <UserButton />
+      </Show>
     </div>
   );
 }
@@ -59,7 +59,7 @@ export function PublicHeroCta() {
 
   return (
     <>
-      <SignedOut>
+      <Show when="signed-out">
         <SignInButton mode="modal" forceRedirectUrl="/board">
           <button
             type="button"
@@ -69,8 +69,8 @@ export function PublicHeroCta() {
             <ArrowRight className="h-4 w-4" />
           </button>
         </SignInButton>
-      </SignedOut>
-      <SignedIn>
+      </Show>
+      <Show when="signed-in">
         <Link
           href="/board"
           className="inline-flex items-center gap-2 rounded-xl bg-emerald-800 px-5 py-3 text-sm font-medium text-white shadow-sm transition-colors hover:bg-emerald-900"
@@ -78,7 +78,7 @@ export function PublicHeroCta() {
           Go to neighborhood board
           <ArrowRight className="h-4 w-4" />
         </Link>
-      </SignedIn>
+      </Show>
     </>
   );
 }
