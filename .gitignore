@@ -34,3 +34,7 @@ next-env.d.ts
 
 # n8n local data
 n8n_data/
+
+# auto-generated Convex agent instructions
+AGENTS.md
+CLAUDE.md
