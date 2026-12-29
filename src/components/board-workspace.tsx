@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { UserButton, useUser } from "@clerk/nextjs";
-import { useMutation, useQuery } from "convex/react";
+import { UserButton } from "@clerk/nextjs";
+import { useConvexAuth, useMutation, useQuery } from "convex/react";
 import { api } from "@convex/_generated/api";
 import type { Id } from "@convex/_generated/dataModel";
 import {
@@ -44,7 +44,7 @@ import { cn, extractFriendlyError, formatShortDate } from "@/lib/format";
 type TabId = "browse" | "listings" | "my_requests" | "incoming" | "admin";
 
 export function BoardWorkspace() {
-  const { isLoaded, isSignedIn } = useUser();
+  const { isAuthenticated, isLoading: isAuthLoading } = useConvexAuth();
   const syncUser = useMutation(api.users.syncCurrentUser);
   const syncedRef = useRef(false);
 
@@ -71,7 +71,13 @@ export function BoardWorkspace() {
   const [synced, setSynced] = useState(false);
 
   useEffect(() => {
-    if (!isLoaded || !isSignedIn || syncedRef.current) return;
+    if (isAuthLoading) return;
+    if (!isAuthenticated) {
+      syncedRef.current = false;
+      setSynced(false);
+      return;
+    }
+    if (syncedRef.current) return;
     syncedRef.current = true;
     syncUser()
       .then(() => setSynced(true))
@@ -79,7 +85,9 @@ export function BoardWorkspace() {
         syncedRef.current = false;
         showToast("error", extractFriendlyError(err));
       });
-  }, [isLoaded, isSignedIn, syncUser]);
+  }, [isAuthLoading, isAuthenticated, syncUser]);
+
+  const ready = isAuthenticated && synced;
 
   function showToast(kind: "success" | "error", text: string) {
     setToast({ kind, text });
@@ -88,20 +96,20 @@ export function BoardWorkspace() {
     }, 4500);
   }
 
-  const me = useQuery(api.users.me, synced ? {} : "skip");
+  const me = useQuery(api.users.me, ready ? {} : "skip");
   const allTools = useQuery(
     api.tools.listAll,
-    synced
+    ready
       ? selectedCategory === "all"
         ? {}
         : { category: selectedCategory }
       : "skip"
   );
-  const myListings = useQuery(api.tools.listMine, synced ? {} : "skip");
-  const myRequests = useQuery(api.loans.listMyRequests, synced ? {} : "skip");
+  const myListings = useQuery(api.tools.listMine, ready ? {} : "skip");
+  const myRequests = useQuery(api.loans.listMyRequests, ready ? {} : "skip");
   const incomingRequests = useQuery(
     api.loans.listIncomingRequests,
-    synced ? {} : "skip"
+    ready ? {} : "skip"
   );
 
   const createTool = useMutation(api.tools.create);
@@ -300,7 +308,7 @@ export function BoardWorkspace() {
           })}
         </div>
 
-        {!synced ? (
+        {!ready ? (
           <div className="rounded-2xl border border-stone-200 bg-white px-6 py-12 text-center text-sm text-stone-500">
             Setting up your neighborhood account...
           </div>
